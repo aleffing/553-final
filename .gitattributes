@@ -1,0 +1,2 @@
+# wrk2 is built in WSL: keep Unix line endings even with core.autocrlf=true
+load-generation/** text=auto eol=lf

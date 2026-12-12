@@ -1,0 +1,23 @@
+# Course lab repo: its own git repo, kept locally for reference only
+cse453-au25/
+
+# Wi-Fi credentials
+esp32/src/secrets.h
+
+# PlatformIO / editor
+esp32/.pio/
+esp32/.vscode/
+.github/modernize/
+
+# wrk2 build output
+load-generation/wrk2/obj/
+load-generation/wrk2/wrk
+load-generation/wrk2/deps/luajit/src/luajit
+load-generation/wrk2/deps/luajit/src/host/buildvm
+load-generation/wrk2/deps/luajit/src/host/minilua
+*.o
+*.a
+*.so
+
+# Run output
+*.log
