@@ -716,9 +716,12 @@ static void socket_readable(aeEventLoop *loop, int fd, void *data, int mask) {
 }
 
 static uint64_t time_us() {
-    struct timeval t;
-    gettimeofday(&t, NULL);
-    return (t.tv_sec * 1000000) + t.tv_usec;
+    // Monotonic clock (was gettimeofday): the wall clock can step backwards when
+    // WSL2 resyncs with the host, which trips the assert in response_complete().
+    // Only differences of time_us() are used, so the results are unaffected.
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return ((uint64_t) t.tv_sec * 1000000) + (uint64_t) t.tv_nsec / 1000;
 }
 
 static char *copy_url_part(char *url, struct http_parser_url *parts, enum http_parser_url_fields field) {

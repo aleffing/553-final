@@ -61,8 +61,8 @@ static int cpuHandler(httpd_req_t* req) {
 }
 
 // ---------------------------------------------------------------------------
-// Routes. Every request goes through dispatch(), which adds the X-Node header
-// and times the handler. `stat` is the /stats name (nullptr = not timed).
+// Routes. Every request goes through dispatch(), which times the handler
+// (sendBody() adds the X-Node header). `stat` is the /stats name (nullptr = not timed).
 // ---------------------------------------------------------------------------
 struct Route {
   const char* uri;
@@ -94,7 +94,6 @@ static const int kNumRoutes = sizeof(g_routes) / sizeof(g_routes[0]);
 static esp_err_t dispatch(httpd_req_t* req) {
   const Route* r = (const Route*)req->user_ctx;
   int64_t t0 = esp_timer_get_time();
-  httpd_resp_set_hdr(req, "X-Node", NODE_ID);
   int status = r->fn(req);
   statsRecord(r->slot, t0, status > 0 && status < 400);
   return status > 0 ? ESP_OK : ESP_FAIL;  // ESP_FAIL closes the socket after a send error
@@ -177,7 +176,17 @@ void setup() {
 }
 
 void loop() {
-  // Nothing to do here: the HTTP server runs in its own task. Avoid Serial
-  // output during experiments; it slows the request path.
+  // The HTTP server runs in its own task. This loop only backs up Wi-Fi
+  // auto-reconnect, which can give up after some disconnect reasons.
+  static uint32_t down_since = 0;
+  if (WiFi.status() == WL_CONNECTED) {
+    down_since = 0;
+  } else if (down_since == 0) {
+    down_since = millis();
+  } else if (millis() - down_since > 10000) {
+    Serial.println("Wi-Fi down > 10 s, reconnecting");
+    WiFi.reconnect();
+    down_since = millis();
+  }
   delay(1000);
 }

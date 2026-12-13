@@ -18,6 +18,7 @@ bool getInt(const char* query, const char* key, int32_t* out);
 // Escapes a string for use inside JSON quotes.
 void jsonEscape(const char* in, char* out, size_t out_len);
 
+// Sends the whole response (status line, headers incl. X-Node, body) in one write.
 int sendBody(httpd_req_t* req, int status, const char* type, const char* body, size_t len);
 // 200 + JSON. Bodies end in "\n", like Go's json.Encoder.
 int sendJson(httpd_req_t* req, const char* body);

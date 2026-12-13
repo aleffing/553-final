@@ -21,3 +21,9 @@ load-generation/wrk2/deps/luajit/src/host/minilua
 
 # Run output
 *.log
+
+# nginx for Windows (unzipped by the user for lb/lb.ps1)
+load-generation/lb/nginx/
+
+# Python bytecode
+__pycache__/

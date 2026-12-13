@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "config.h"  // NODE_ID for the X-Node header
+
 static int hexVal(char c) {
   if (c >= '0' && c <= '9') return c - '0';
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -69,12 +71,38 @@ void jsonEscape(const char* in, char* out, size_t out_len) {
   out[o] = '\0';
 }
 
+// Writes all of buf to the client (httpd_send may write only part of it).
+static bool sendAll(httpd_req_t* req, const char* buf, size_t len) {
+  while (len > 0) {
+    int n = httpd_send(req, buf, len);
+    if (n <= 0) return false;
+    buf += n;
+    len -= (size_t)n;
+  }
+  return true;
+}
+
+// Sends status line, headers and body in ONE write. httpd_resp_send() writes the
+// headers and the body separately; a relay in between (the Windows port forward)
+// then forwards two pieces, and Nagle + delayed ACK hold the second back ~40 ms.
 int sendBody(httpd_req_t* req, int status, const char* type, const char* body, size_t len) {
-  httpd_resp_set_status(req, status == 200   ? "200 OK"
-                             : status == 400 ? "400 Bad Request"
-                                             : "500 Internal Server Error");
-  httpd_resp_set_type(req, type);
-  return httpd_resp_send(req, body, len) == ESP_OK ? status : -1;
+  static char out[4096];  // static: httpd is single-threaded, keeps the stack small
+  const char* reason = status == 200   ? "OK"
+                       : status == 400 ? "Bad Request"
+                                       : "Internal Server Error";
+  int h = snprintf(out, sizeof(out),
+                   "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %u\r\nX-Node: %s\r\n\r\n",
+                   status, reason, type, (unsigned)len, NODE_ID);
+  if (h < 0 || (size_t)h >= sizeof(out)) return -1;
+
+  bool ok;
+  if ((size_t)h + len <= sizeof(out)) {
+    memcpy(out + h, body, len);
+    ok = sendAll(req, out, (size_t)h + len);
+  } else {  // larger than the buffer (only a very full /stats): two writes
+    ok = sendAll(req, out, (size_t)h) && sendAll(req, body, len);
+  }
+  return ok ? status : -1;
 }
 
 int sendJson(httpd_req_t* req, const char* body) {
