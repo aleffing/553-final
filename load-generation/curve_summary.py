@@ -5,6 +5,8 @@
   python3 curve_summary.py --overlay <folder>... [-o overlay.png] [--logy]
   python3 curve_summary.py --scaling <folder>... [-o scaling.png]   (one curve per board count)
   python3 curve_summary.py --decide <folder> <rate>          (used by curve.sh's search)
+  python3 curve_summary.py --bottleneck <folder>...         -> bottleneck.txt (CPU / memory per load)
+A folder argument 'A+B' pools the trials of curve A and a rerun B (written to A-merged/).
 
 Lab 2 definitions: x = load (the offered rate, wrk2 -R; wrk2's "Sent Requests/sec" overcounts,
 since it counts timer wake-ups, so it is reported but not plotted); y = 99th-percentile latency,
@@ -37,8 +39,8 @@ def mean_std(xs):
     return statistics.mean(xs), statistics.pstdev(xs)  # population std, like np.std in plot_graph.py
 
 
-def load_curve(folder):
-    d = Path(folder)
+def collect(d, tag=""):
+    """One curve folder's usable trials, in run order, plus what was dropped and why."""
     nodes = sorted((p.name.split(".")[1] for p in d.glob("start.node*.stats.json")), key=lambda n: int(n[4:]))
     last = {n: parse_stats(d / f"start.{n}.stats.json") for n in nodes}
     order_file = d / "order.txt"
@@ -58,6 +60,20 @@ def load_curve(folder):
         w = parse_wrk(wfile) if wfile.exists() else {}
         per_node = {}
         for n in nodes:
+            # curve.sh rebooted this board on purpose before the run (memory stuck) and saved its
+            # fresh /stats: that is the new baseline. Only a software reset counts as ours; any
+            # other reset reason is checked like a normal /stats, so a crash still drops runs.
+            pre = parse_stats(d / rdir / f"{tname}.pre.{n}.stats.json")
+            if pre:
+                prev = last.get(n) or {}
+                if pre.get("reset") != "software" and prev and \
+                        (pre.get("boot"), pre.get("disc")) != (prev.get("boot"), prev.get("disc")):
+                    why = (f"{n}: boot {prev.get('boot')}->{pre.get('boot')}, "
+                           f"Wi-Fi drops {prev.get('disc')}->{pre.get('disc')}")
+                    for j in pending[n]:
+                        bad.setdefault(j, why)
+                pending[n] = []
+                last[n] = pre
             s = parse_stats(d / rdir / f"{tname}.{n}.stats.json")
             if not s:
                 pending[n].append(i)
@@ -73,12 +89,13 @@ def load_curve(folder):
             last[n] = s
             win = s.get("window_s") or 0
             per_node[n] = {"svc": s.get("svc_ms"), "n": s.get("esp_n"), "min_kb": s.get("min_kb"),
-                           "util": (s["esp_n"] / win) * s["svc_ms"] / 1000 if win and s.get("svc_ms") else None}
+                           "util": (s["esp_n"] / win) * s["svc_ms"] / 1000 if win and s.get("svc_ms") else None,
+                           "cpu0": s.get("cpu0"), "cpu1": s.get("cpu1")}
         if w.get("p99") is None or w.get("thr") is None or w.get("sent") is None:
             bad.setdefault(i, "wrk2 output incomplete (aborted?)")
         elif w["thr"] == 0 or w.get("n") == 0:  # wrk2 then prints p99 = 0, which is not a latency
             bad.setdefault(i, f"no request completed ({w['sockerr']} socket errors): board unresponsive")
-        records.append((run, int(rdir[1:]), w, per_node))
+        records.append((tag + run, int(rdir[1:]), w, per_node))
 
     valid, dropped = {}, []
     for i, (run, rate, w, per_node) in enumerate(records):
@@ -86,6 +103,35 @@ def load_curve(folder):
             dropped.append(f"{run}: {bad[i]}")
             continue
         valid.setdefault(rate, []).append((run, w, per_node))
+    rb = d / "reboots.txt"  # deliberate reboots by curve.sh (stuck memory), one line per run
+    reboots = [tag + x for x in rb.read_text().splitlines() if x.strip()] if rb.exists() else []
+    return {"nodes": nodes, "valid": valid, "dropped": dropped, "missing": [tag + m for m in missing],
+            "reboots": reboots}
+
+
+def busy_cpu(ts, n, core):
+    """Median CPU use of one core over a load's trials. The firmware reports the last 1 s before
+    /stats was read; a reading under 5% means the board had already gone idle, so it is skipped."""
+    xs = [pn[n][core] for _, pn in ts if n in pn and pn[n][core] is not None and pn[n][core] >= 0.05]
+    return statistics.median(xs) if xs else None
+
+
+def load_curve(spec):
+    """One curve folder, or several joined by '+' (e.g. a curve and a rerun of some of its loads):
+    their trials are pooled per load, each folder's drop rules applied on its own run order."""
+    folders = [Path(f) for f in spec.split("+")]
+    parts = [collect(f, f"{f.name.rsplit('-', 2)[-2]}-{f.name.rsplit('-', 1)[-1]}:" if len(folders) > 1 else "")
+             for f in folders]
+    nodes = sorted({n for p in parts for n in p["nodes"]}, key=lambda n: int(n[4:]))
+    valid = {}
+    for p in parts:
+        for rate, ts in p["valid"].items():
+            valid.setdefault(rate, []).extend(ts)
+    dropped = [x for p in parts for x in p["dropped"]]
+    missing = [x for p in parts for x in p["missing"]]
+    reboots = [x for p in parts for x in p.get("reboots", [])]
+    d = folders[0] if len(folders) == 1 else folders[0].parent / f"{folders[0].name}-merged"
+    name = " + ".join(f.name for f in folders)
 
     # Stall trials: a link stall (the laptop hotspot stops passing traffic for seconds) at a load the
     # board otherwise handles. Rule: p99 > SLO with full throughput (>= 95% of the offered load) while
@@ -120,14 +166,17 @@ def load_curve(folder):
             "node_util": {n: mean_std([pn[n]["util"] for _, pn in ts if n in pn])[0] for n in nodes},
             "node_n": {n: mean_std([pn[n]["n"] for _, pn in ts if n in pn])[0] for n in nodes},
             "node_minkb": {n: min((pn[n]["min_kb"] for _, pn in ts if n in pn and pn[n]["min_kb"] is not None),
-                                  default=None) for n in nodes}})
+                                  default=None) for n in nodes},
+            "node_cpu0": {n: busy_cpu(ts, n, "cpu0") for n in nodes},
+            "node_cpu1": {n: busy_cpu(ts, n, "cpu1") for n in nodes}})
     # Lab 2: "max point refers to the maximum throughput that you can achieve under [the] tail latency
     # threshold" -> the highest THROUGHPUT among loads whose mean p99 is under the SLO (not the
     # highest load: an overloaded board can keep p99 low for the few requests it still completes).
     under = [p for p in points if p["p99"] <= SLO_MS]
     maxp = max(under, key=lambda p: p["thr"]) if under else None
-    return {"name": d.name, "dir": d, "nodes": nodes, "points": points, "dropped": dropped,
-            "stalls": stalls, "stall_count": stall_count, "missing": missing, "max": maxp}
+    return {"name": name, "label": folders[0].name.rsplit("-", 2)[0], "dir": d, "nodes": nodes,
+            "points": points, "dropped": dropped,
+            "stalls": stalls, "stall_count": stall_count, "missing": missing, "reboots": reboots, "max": maxp}
 
 
 def fmt(x, spec=".1f"):
@@ -155,6 +204,9 @@ def report(c):
     if c["missing"]:
         lines.append("NO BOARD STATS (board didn't answer /stats after the run, usually overload; "
                      "wrk2 results kept):\n  " + "\n  ".join(c["missing"]))
+    if c.get("reboots"):
+        lines.append("REBOOTED BY THE SCRIPT (free memory stuck below idle before the run; the run itself is "
+                     "valid):\n  " + "\n  ".join(c["reboots"]))
     if c["stalls"]:
         lines.append("STALL TRIALS (link stall at an otherwise healthy load; excluded from the means, shown as "
                      "'+Ns' in ok):\n  " + "\n  ".join(c["stalls"]))
@@ -204,7 +256,31 @@ def _style(ax, title, xlabel, ylabel):
 
 
 def label_of(c):
-    return c["name"].rsplit("-", 2)[0]  # drop the timestamp
+    return c["label"]  # folder name without the timestamp
+
+
+def bottleneck(c):
+    """Lab 2 Assignment 2 counterpart: which part of the board runs out first as load grows."""
+    lines = [f"BOTTLENECK  {c['name']}",
+             f"{'load':>6}{'thr':>8}{'p99':>9}{'board':>6}{'handler':>9}{'handler':>9}{'core0':>7}{'core1':>7}"
+             f"{'core1':>8}{'min free':>10}",
+             f"{'':>6}{'req/s':>8}{'ms':>9}{'':>6}{'ms/req':>9}{'util':>9}{'cpu':>7}{'cpu':>7}{'ms/req':>8}{'KB':>10}"]
+    for p in c["points"]:
+        for n in c["nodes"]:
+            cpu1 = p["node_cpu1"][n]
+            lines.append(f"{p['rate']:>6}{fmt(p['thr']):>8}{fmt(p['p99'], '.0f'):>9}{n[4:]:>6}"
+                         f"{fmt(p['node_svc'][n], '.2f'):>9}{fmt(p['node_util'][n], '.2f'):>9}"
+                         f"{fmt(p['node_cpu0'][n], '.2f'):>7}{fmt(cpu1, '.2f'):>7}"
+                         f"{fmt(cpu1 and p['thr'] and 1000 * cpu1 / (p['thr'] / len(c['nodes'])), '.2f'):>8}"
+                         f"{fmt(p['node_minkb'][n], '.0f'):>10}")
+    lines += ["handler = time inside the Welp handlers (board /stats); handler util = board req/s x handler ms",
+              "core0 / core1 cpu = idle-hook CPU use, median over trials of the last 1 s before /stats was read",
+              "  (readings under 5% skipped: the board had already gone idle). The HTTP server runs on core 1;",
+              "  Wi-Fi and the TCP/IP stack mostly on core 0.",
+              "core1 ms/req = core1 cpu / per-board throughput: all core-1 work per request (parsing, handler, send)",
+              "min free KB = lowest free internal memory during the load's trials",
+              "The resource that reaches its limit (cpu near 1, free memory near 0) at the knee is the bottleneck."]
+    return "\n".join(lines)
 
 
 def plot_curves(curves, out, logy=False):
@@ -217,10 +293,13 @@ def plot_curves(curves, out, logy=False):
         if not pts:
             continue
         color = SERIES[i] if len(curves) <= len(SERIES) else INK_2
+        m = c["max"]
+        many = len(curves) > 1  # several curves: max point goes in the legend, so it can't be mixed up
         ax.errorbar([p["rate"] for p in pts], [p["p99"] for p in pts], yerr=[p["p99_sd"] for p in pts],
                     fmt="-o", color=color, lw=2, ms=6, elinewidth=1, capsize=4,
-                    label=label_of(c) if len(curves) > 1 else "p99 latency (mean ± std)")
-        if c["max"]:
+                    label=(label_of(c) + (f" (max point {m['thr']:.0f} req/s)" if m else "")) if many
+                    else "p99 latency (mean ± std)")
+        if m and not many:
             m = c["max"]
             ax.annotate(f"max point {m['thr']:.0f} req/s", (m["rate"], m["p99"]), textcoords="offset points",
                         xytext=(-6, 10), ha="right", fontsize=9, color=INK)
@@ -274,6 +353,7 @@ def main():
     mode.add_argument("--overlay", action="store_true", help="all curves on one load-latency plot")
     mode.add_argument("--scaling", action="store_true", help="max point vs number of boards")
     mode.add_argument("--decide", action="store_true", help="<folder> <rate>: print median p99 and trial count")
+    mode.add_argument("--bottleneck", action="store_true", help="per-load CPU / memory table (bottleneck.txt)")
     ap.add_argument("-o", "--out", help="output image for --overlay / --scaling")
     ap.add_argument("--logy", action="store_true", help="log-scale latency axis")
     a = ap.parse_args()
@@ -289,10 +369,19 @@ def main():
     if a.scaling:
         scaling(curves, Path(a.out or "scaling.png"))
         return
+    if a.bottleneck:
+        for c in curves:
+            text = bottleneck(c)
+            print(text + "\n")
+            c["dir"].mkdir(exist_ok=True)
+            (c["dir"] / "bottleneck.txt").write_text(text + "\n")
+        return
     for c in curves:
+        c["dir"].mkdir(exist_ok=True)
         text = report(c)
         print(text + "\n")
         (c["dir"] / "curve.txt").write_text(text + "\n")
+        (c["dir"] / "bottleneck.txt").write_text(bottleneck(c) + "\n")  # always, so every curve has one
         write_csv(c)
         if not a.overlay:
             plot_curves([c], c["dir"] / "curve.png", a.logy)

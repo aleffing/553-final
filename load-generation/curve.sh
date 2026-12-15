@@ -44,6 +44,7 @@ cd "$(dirname "$0")"
 
 WORKLOAD=${WORKLOAD:-static}; NODES=${NODES:-1}; TARGET=${TARGET:-direct}; DIST=${DIST:-exp}
 START=${START:-25}; MAX_RATE=${MAX_RATE:-3200}; BISECT=${BISECT:-3}; GAP=${GAP:-10}; RATES=${RATES:-}
+AUTO_REBOOT=${AUTO_REBOOT:-1}  # reboot a board whose memory stays stuck (lib.sh wait_recovered)
 TRIALS=${TRIALS:-5}; CONNS=${CONNS:-4}; DUR=${DUR:-60s}; DUR_S=${DUR%s}; SLO_MS=${SLO_MS:-500}; THR_MIN_PCT=${THR_MIN_PCT:-90}
 export SLO_MS
 LB=127.0.0.1:18080
@@ -146,7 +147,7 @@ fi
 
 # ---------------------------------------------------------------- runs
 run_point() {  # run_point <rate> [count]: count (default TRIALS) runs at one load, numbered after earlier ones
-  local r=$1 count=${2:-$TRIALS} t k left
+  local r=$1 count=${2:-$TRIALS} t k left n
   mkdir -p "$OUT/R$r"
   local k0; k0=$(ls "$OUT/R$r"/t*.txt 2>/dev/null | wc -l)
   for ((t = 1; t <= count; t++)); do
@@ -154,6 +155,15 @@ run_point() {  # run_point <rate> [count]: count (default TRIALS) runs at one lo
     left=$([[ $MODE == fixed ]] && echo "   (~$(( ((TOTAL - STAGE) * (DUR_S + 5) + 59) / 60 )) min left)")
     stage "load $r req/s  trial $t/$count$([[ -n ${2:-} ]] && echo " (re-run)")$left"
     wait_recovered "${NODE_LIST[@]}"
+    if (( ${#REBOOTED_NODES[@]} )); then
+      # A deliberate reboot (stuck memory): save the board's fresh /stats as this run's baseline, so
+      # curve_summary.py doesn't take the new boot_count for a crash; refill the emptied tables.
+      echo "R$r/t$k: rebooted node(s) ${REBOOTED_NODES[*]} before this run (memory stuck)" >> "$OUT/reboots.txt"
+      for n in "${REBOOTED_NODES[@]}"; do fetch_stats "$n" "$OUT/R$r/t$k.pre.node$n.stats.json"; done
+      if [[ $WORKLOAD == detail || $WORKLOAD == mixed ]]; then
+        seed_details "$([[ $TARGET == lb ]] && echo "$LB" || fwd "${NODE_LIST[0]}")" || die "re-seeding after a reboot failed"
+      fi
+    fi
     reset_stats "${NODE_LIST[@]}"
     run_wrk "$OUT/R$r/t$k.txt" "${WRK[@]}" -d "$DUR" -R "$r" "${TARGET_ARGS[@]}"
     save_stats "$OUT/R$r/t$k" "${NODE_LIST[@]}"

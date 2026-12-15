@@ -43,6 +43,8 @@ Endpoints (all GET):
 - `/stats` JSON: per-endpoint count/errors/mean+max service time, per-core CPU util (idle-hook
   estimate, self-calibrating; leave idle ~5 s after boot), internal heap free/min/largest, RSSI, conns
 - `/reset-stats`
+- `/reboot` (added 2026-12-13): software restart; the scripts call it when a board's free memory stays
+  stuck below idle after an overload (load-generation/lib.sh `wait_recovered`)
   Design choices: Wi-Fi power save off; httpd pinned to core 1; TCP_NODELAY on each socket (avoids
   Nagle + delayed-ACK stalls); max_open_sockets 10 with fallback to 7; LRU purge; `X-Node` header on
   every response. Stats overhead is ~1–2 µs/request (fixed); don't poll `/stats` during a run.
@@ -60,6 +62,11 @@ Endpoints (all GET):
 - Browser keeps connections open; close tabs before experiments.
 
 ## Experiment plan (~20 load-latency curves, not the full grid)
+
+**Current plan, status and findings: `load-generation/README.md`, section "Test plan"** (supersedes
+the table below where they differ; e.g. the bottleneck is core 1's CPU, not Wi-Fi; row 3 (nginx) was
+dropped on 2026-12-13, and row 4 (ESP frontend -> backends) is planned as future work, F1).
+Matching runs on the Lab 2 Kubernetes VM (teammate): `docs/lab2-vm-comparison.md`.
 
 | #   | Experiment                                                 | Setup                                                                       | Workloads           | Varies                  |
 | --- | ---------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------- | ----------------------- |

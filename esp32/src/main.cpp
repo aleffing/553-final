@@ -6,6 +6,8 @@
 //   /cpu          ?iters=N (default 200)             -> CPU-bound workload
 //   /stats        JSON: per-endpoint count + service time, CPU util, heap, RSSI, connections
 //   /reset-stats  zero the counters before a run
+//   /reboot       restart the board (the scripts use it when a board's free memory stays
+//                 stuck below idle after an overload; see load-generation/lib.sh)
 //
 // Every response carries an "X-Node" header so you can check where a load
 // balancer sent each request.
@@ -60,6 +62,14 @@ static int cpuHandler(httpd_req_t* req) {
   return sendJson(req, body);
 }
 
+// Software restart (reset reason "software"; boot_count goes up, Wi-Fi drops start at 0).
+static int rebootHandler(httpd_req_t* req) {
+  int rc = sendBody(req, 200, "text/plain", "rebooting", 9);
+  delay(300);  // let the reply leave before the radio goes down
+  ESP.restart();
+  return rc;
+}
+
 // ---------------------------------------------------------------------------
 // Routes. Every request goes through dispatch(), which times the handler
 // (sendBody() adds the X-Node header). `stat` is the /stats name (nullptr = not timed).
@@ -88,6 +98,7 @@ static Route g_routes[] = {
     {"/cpu", cpuHandler, "cpu"},
     {"/stats", statsHandler, nullptr},
     {"/reset-stats", resetStatsHandler, nullptr},
+    {"/reboot", rebootHandler, nullptr},
 };
 static const int kNumRoutes = sizeof(g_routes) / sizeof(g_routes[0]);
 

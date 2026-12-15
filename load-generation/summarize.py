@@ -39,7 +39,8 @@ def parse_stats(path):
     n = sum(e["count"] for e in eps)
     svc = sum(e["count"] * e["mean_service_us"] for e in eps) / n / 1000 if n else None
     return {"esp_n": n, "svc_ms": svc, "svc_max_ms": max((e["max_service_us"] for e in eps), default=0) / 1000,
-            "cpu1": s.get("cpu_util", [None, None])[1], "rssi": s.get("rssi_dbm"),
+            "cpu0": s.get("cpu_util", [None, None])[0], "cpu1": s.get("cpu_util", [None, None])[1],
+            "rssi": s.get("rssi_dbm"),
             "heap": s.get("heap_free"), "window_s": s.get("window_s"),
             "boot": s.get("boot_count"), "disc": s.get("wifi_disconnects"), "reset": s.get("reset_reason"),
             # lowest free internal heap during this run (firmware with heap_min_window); older

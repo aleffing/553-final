@@ -40,33 +40,87 @@ run_wrk() {
 # wait_recovered <node...>: before a run, wait until every board answers /stats with its free memory
 # back at idle level (>= IDLE_KB, default 140 KB; ~160 KB when idle). After an overload a board can
 # stay unresponsive for a while; a run started then would measure the recovery, not its load.
-# Gives up after RECOVER_S (default 120) seconds and carries on (that run will show the damage).
+# Never gives up: a run on a board that hasn't recovered measures the damage, not the load.
+# A board that answers but stays below idle memory for RECOVER_S (default 120) s is rebooted with
+# GET /reboot if AUTO_REBOOT=1 (curve.sh sets it; needs the firmware's /reboot endpoint), at most
+# MAX_REBOOTS (default 2) times per wait; the nodes rebooted are left in REBOOTED_NODES for the
+# caller. If that's not possible (no answer, old firmware, reboots used up) it prints a
+# "NEEDS ATTENTION" line (repeated every ALERT_EVERY_S, default 300) asking for the board to be
+# replugged, and keeps waiting; a replugged board boots with idle memory, so the run then continues.
 declare -A LAST_STATS  # node -> file holding its latest /stats (set by fetch_stats)
+declare -A NO_REBOOT   # node -> 1 once its firmware turned out to have no /reboot
+REBOOTED_NODES=()
 
+# reboot_board <node>: GET /reboot (no waiting; the caller gives the board REBOOT_SETTLE_S to boot,
+# join Wi-Fi and settle, since CPU-util calibration wants ~5 s idle). Returns 1 if the board
+# didn't accept.
+reboot_board() {
+  local r; r=$(curl -s -m 3 "http://$(fwd "$1")/reboot")
+  if [[ $r != rebooting ]]; then
+    [[ -n $r ]] && { NO_REBOOT[$1]=1; printf '\n  (node %s has no /reboot: flash the current firmware)\n' "$1"; }
+    return 1
+  fi
+  printf '\n  REBOOTED node %s (free memory stuck below %s KB); waiting for it to come back' "$1" "${IDLE_KB:-140}"
+  REBOOTED_NODES+=("$1")
+}
+
+# All boards are checked on every pass (every 2 s), each with its own RECOVER_S timer that starts
+# when the wait starts, so several stuck boards are rebooted together, not one after another.
 wait_recovered() {
-  local n free t0=$SECONDS waited=0 gave_up=0 polled=0
+  local n free lab t0=$SECONDS waited=0 alerted=0 last_alert=0 alert_now
+  local -a pending=() still=() rebooting=() attention=()
+  local -A since=() reboots=() labs=()
+  REBOOTED_NODES=()
   for n in "$@"; do
     # The /stats saved after the previous run normally already shows the board recovered: then
     # send nothing, because an extra request here would take one of the ESP's 10 connection slots.
     free=$(grep -o '"heap_free":[0-9]*' "${LAST_STATS[$n]:-/dev/null}" 2>/dev/null | cut -d: -f2)
     [[ $free =~ ^[0-9]+$ ]] && (( free >= ${IDLE_KB:-140} * 1024 )) && continue
-    polled=1
-    while :; do
-      free=$(curl -s -m 3 "http://$(fwd "$n")/stats" | grep -o '"heap_free":[0-9]*' | cut -d: -f2)
-      [[ $free =~ ^[0-9]+$ ]] && (( free >= ${IDLE_KB:-140} * 1024 )) && break
-      if (( SECONDS - t0 >= ${RECOVER_S:-120} )); then
-        printf '\n  node %s not recovered after %s s (free memory: %s); continuing\n' "$n" "${RECOVER_S:-120}" \
-          "$([[ $free =~ ^[0-9]+$ ]] && echo "$((free / 1024)) KB" || echo "no answer")"
-        gave_up=1
-        break
-      fi
-      local lab="no answer"; [[ $free =~ ^[0-9]+$ ]] && lab="$((free / 1024)) KB"
-      (( waited )) || printf '  waiting for node %s to recover (free memory: %s)' "$n" "$lab"
-      waited=1; printf '.'; sleep 2
-    done
+    pending+=("$n"); since[$n]=$SECONDS; reboots[$n]=0
   done
-  (( waited && !gave_up )) && printf ' recovered after %s s\n' $((SECONDS - t0))
-  (( polled )) && sleep "${SETTLE_S:-1}"  # let the polling connection free its slot
+  (( ${#pending[@]} )) || return 0
+  while :; do
+    still=(); rebooting=(); attention=()
+    for n in "${pending[@]}"; do
+      free=$(curl -s -m 3 "http://$(fwd "$n")/stats" | grep -o '"heap_free":[0-9]*' | cut -d: -f2)
+      [[ $free =~ ^[0-9]+$ ]] && (( free >= ${IDLE_KB:-140} * 1024 )) && continue  # recovered
+      still+=("$n")
+      lab="no answer"; [[ $free =~ ^[0-9]+$ ]] && lab="$((free / 1024)) KB"; labs[$n]=$lab
+      (( SECONDS - since[$n] >= ${RECOVER_S:-120} )) || continue
+      # answering but stuck: reboot it (its timer restarts, so a reboot gets RECOVER_S to come back)
+      if (( ${AUTO_REBOOT:-0} && reboots[$n] < ${MAX_REBOOTS:-2} )) && [[ $free =~ ^[0-9]+$ && -z ${NO_REBOOT[$n]:-} ]] &&
+         reboot_board "$n"; then
+        rebooting+=("$n"); reboots[$n]=$((reboots[$n] + 1))
+      else
+        attention+=("$n")
+      fi
+    done
+    pending=("${still[@]}")
+    (( ${#pending[@]} )) || break
+    if (( !waited )); then
+      printf '  waiting for node %s to recover (free memory: %s)' "${pending[0]}" "${labs[${pending[0]}]}"
+      for n in "${pending[@]:1}"; do printf ', node %s (%s)' "$n" "${labs[$n]}"; done
+    fi
+    waited=1
+    if (( ${#attention[@]} )); then
+      alert_now=$(( !alerted || SECONDS - last_alert >= ${ALERT_EVERY_S:-300} ))
+      if (( alert_now )); then
+        for n in "${attention[@]}"; do
+          printf '\n  NEEDS ATTENTION: node %s not recovered after %s s (free memory: %s%s). Still waiting: replug it\n' \
+            "$n" $((SECONDS - t0)) "${labs[$n]}" "$( (( reboots[$n] )) && echo ", rebooted ${reboots[$n]} time(s)")"
+        done
+        alerted=1; last_alert=$SECONDS
+      fi
+    fi
+    if (( ${#rebooting[@]} )); then
+      sleep "${REBOOT_SETTLE_S:-12}"  # one wait for all the boards rebooted in this pass
+      for n in "${rebooting[@]}"; do since[$n]=$SECONDS; done
+    fi
+    printf '.'; sleep 2
+  done
+  (( waited )) && printf ' recovered after %s s\n' $((SECONDS - t0))
+  (( alerted )) && printf '  RECOVERED: all boards back at idle memory after %s s\n' $((SECONDS - t0))
+  sleep "${SETTLE_S:-1}"  # let the polling connection free its slot
   return 0
 }
 
