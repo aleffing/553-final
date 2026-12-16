@@ -30,22 +30,13 @@ cd "$(dirname "$0")"
 
 # One job per line: curve.sh settings separated by spaces. Write lists with commas
 # (NODES=1,2,3  RATES=100,180,250); they become curve.sh's space-separated NODES="1 2 3".
-# Overnight 2026-12-14/15 (README "Test plan"): same-night 1-board curves (static: the daytime one was
-# ruined by a network restart; cpu:200: also re-checks S3's 298), then checks of every result taken
-# under uncontrolled conditions (laptop standby, daytime): S3 cpu:1000 / cpu:5000 and today's M1 curves.
+# 2026-12-15 evening: F1 (board 1 flashed with F1_MODE as the frontend, boards 2-4 as backends). NODES=1
+# because wrk2 only talks to the frontend; boards 2-4 must be on but are not rebooted or checked here.
+# IDLE_KB=170: the frontend idles with more free memory (~180-200 KB) than a normal board (~160 KB).
+# Never use it for normal boards: they would never count as recovered.
 JOBS=(
-  "WORKLOAD=static DUR=30s NODES=1 START=50"
-  "WORKLOAD=cpu:200 DUR=30s NODES=1 START=50"
-  "CHECK=100 WORKLOAD=cpu:1000 DUR=30s NODES=1"
-  "CHECK=16 WORKLOAD=cpu:5000 DUR=30s NODES=1"
-  "CHECK=450 WORKLOAD=static DUR=30s NODES=1,2 START=100"
-  "CHECK=550 WORKLOAD=cpu:200 DUR=30s NODES=1,2 START=100"
-  "CHECK=150 WORKLOAD=static DUR=30s NODES=1,2,3 START=150"
-  "CHECK=600 WORKLOAD=cpu:200 DUR=30s NODES=1,2,3 START=150"
-  "CHECK=600 WORKLOAD=static DUR=30s NODES=1,2,3,4 START=200"
-  "CHECK=1000 WORKLOAD=cpu:200 DUR=30s NODES=1,2,3,4 START=200"
-  "CHECK=250 WORKLOAD=static DUR=30s NODES=1,2,3,4,5 START=250"
-  "CHECK=625 WORKLOAD=cpu:200 DUR=30s NODES=1,2,3,4,5 START=250"
+  "WORKLOAD=cpu:5000 NODES=1 IDLE_KB=170 RATES=16,20,25,30"
+  "WORKLOAD=detail NODES=1 IDLE_KB=170 RATES=25,40,50,75"
 )
 # Earlier lists:
 #   S3 + S4 (done 2026-12-13, queue-20261213-020753): "WORKLOAD=static DUR=30s" "WORKLOAD=cpu:200 DUR=30s"
@@ -55,6 +46,12 @@ JOBS=(
 #   2026-12-14 daytime (queue-20261214-131730, stopped in job 13): C1 "WORKLOAD=static DUR=30s TRIALS=3
 #     RATES=100,180,250 NODES=1 / 1,2 / 1,2,3,4,5", "WORKLOAD=mixed RATES=450,500 NODES=1", then static and
 #     cpu:200 DUR=30s on NODES 1,2,3,4,5 / 1,2,3 / 1,2 / 1,2,3,4 / 1 (START = 50 x boards)
+#   2026-12-14/15 night (queue-20261215-004724; jobs 1-8 done, 9-12 not run): static / cpu:200 DUR=30s
+#     NODES=1 START=50, CHECK=100 cpu:1000, CHECK=16 cpu:5000, then static / cpu:200 checks on 2 (450, 550),
+#     3 (150, 600), 4 (600, 1000) and 5 boards (250, 625)
+#   2026-12-15 daytime (queue-20261215-105709, all 7 done): static / cpu:200 DUR=30s NODES=1 RATES=200,300
+#     (firmware comparison), static / cpu:200 DUR=30s on NODES 1,2,3,4 (START=200) and 1,2,3,4,5 (START=250),
+#     cpu:200 DUR=30s NODES=1,2 START=100
 RETRY_WAIT=${RETRY_WAIT:-60}; ATTEMPTS=${ATTEMPTS:-3}; SMOKE=${SMOKE:-1}
 
 QDIR=../results/queue-$(date +%Y%m%d-%H%M%S)

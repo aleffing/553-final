@@ -72,7 +72,7 @@ void jsonEscape(const char* in, char* out, size_t out_len) {
 }
 
 // Writes all of buf to the client (httpd_send may write only part of it).
-static bool sendAll(httpd_req_t* req, const char* buf, size_t len) {
+bool sendAll(httpd_req_t* req, const char* buf, size_t len) {
   while (len > 0) {
     int n = httpd_send(req, buf, len);
     if (n <= 0) return false;

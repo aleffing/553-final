@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "config.h"
+#include "frontend.h"
 #include "http_util.h"
 
 struct EpStats {
@@ -173,12 +174,19 @@ int statsHandler(httpd_req_t* req) {
                   i ? "," : "", g_names[i], (unsigned long)s.count, (unsigned long)s.errors,
                   mean_us, (unsigned long)s.max_us);
   }
-  snprintf(body + n, sizeof(body) - n, "}}\n");
+  n += snprintf(body + n, sizeof(body) - n, "}");
+#ifdef IS_FRONTEND
+  n += frontendStats(body + n, sizeof(body) - n);
+#endif
+  snprintf(body + n, sizeof(body) - n, "}\n");
   return sendJson(req, body);
 }
 
 int resetStatsHandler(httpd_req_t* req) {
   memset(g_ep, 0, sizeof(g_ep));
+#ifdef IS_FRONTEND
+  frontendResetStats();
+#endif
   g_conns_total = g_conns_open;
   g_stats_since_us = esp_timer_get_time();
   g_heap_min_window = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -195,6 +203,8 @@ esp_err_t statsOnOpen(httpd_handle_t, int sockfd) {
   g_conns_total++;
   return ESP_OK;
 }
+
+uint32_t statsConnsTotal() { return g_conns_total; }
 
 void statsOnClose(httpd_handle_t, int sockfd) {
   if (g_conns_open) g_conns_open--;

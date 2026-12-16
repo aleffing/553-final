@@ -65,7 +65,7 @@ Endpoints (all GET):
 
 **Current plan, status and findings: `load-generation/README.md`, section "Test plan"** (supersedes
 the table below where they differ; e.g. the bottleneck is core 1's CPU, not Wi-Fi; row 3 (nginx) was
-dropped on 2026-12-13, and row 4 (ESP frontend -> backends) is planned as future work, F1).
+dropped on 2026-12-13, and row 4 (ESP frontend -> backends) was done as F1 on 2026-12-15, Wi-Fi only; `F1_MODE` in config.h, code in frontend.cpp).
 Matching runs on the Lab 2 Kubernetes VM (teammate): `docs/lab2-vm-comparison.md`.
 
 | #   | Experiment                                                 | Setup                                                                       | Workloads           | Varies                  |

@@ -14,13 +14,18 @@ stays <= 500 ms (Lab 2's definition).
 |---|---|---|---|
 | `simple-detail.lua`, const | 1 board | 449 | final |
 | `simple-detail.lua`, exp | 1 board | 447 | final |
-| `simple-mixed.lua` | 1 board | ~447 (load 450 clean, p99 212 ms) | final after pooling two runs (no new run needed) |
-| static `/` (the Lab 2 `static/index.html`, 1.3 KB) | 1 board | 274 | re-run on the night of 2026-12-14 |
-| `/cpu?iters=200` | 1 board | 298 | re-run on the night of 2026-12-14 |
-| `/cpu?iters=1000` | 1 board | 99.5 | quick check on the night of 2026-12-14 |
-| `/cpu?iters=5000` | 1 board | 16.5 | quick check on the night of 2026-12-14 |
-| static, scaling | 2 / 3 / 4 / 5 boards | 450 / 150 / 600 / 250 | daytime runs, noisy (Wi-Fi stalls); checked on the night of 2026-12-14 |
-| cpu:200, scaling | 2 / 3 / 4 / 5 boards | 550 / 600 / 1000 / 625 | same |
+| `simple-mixed.lua` | 1 board | 447 | final (clean run of 2026-12-14) |
+| static `/` (the Lab 2 `static/index.html`, 1.3 KB) | 1 board | 278 (median 322) | final, 2026-12-15 |
+| `/cpu?iters=200` | 1 board | 310 (median 298) | final, 2026-12-15 |
+| `/cpu?iters=1000` | 1 board | 99.5 | final, re-checked 2026-12-15 |
+| `/cpu?iters=5000` | 1 board | 16.5 | final, re-checked 2026-12-15 |
+| static, scaling | 2 / 3 / 4 / 5 boards | 498 / 596 / 594 / 248 (median 498 / 741 / 595 / 497) | final, 2026-12-15 |
+| cpu:200, scaling | 2 / 3 / 4 / 5 boards | 496 / 893 / 396 / 926 (median 496 / 892 / 1088 / 927) | final, 2026-12-15 |
+| `simple-detail.lua`, frontend + services (F1) | 1 frontend + 3 backend boards | none passes; 25 is already over | final, 2026-12-15 |
+| `/cpu?iters=5000`, frontend + services (F1) | 1 frontend + 3 backend boards | 20.6 (median 20.6) | final, 2026-12-15 |
+
+"Median" = the same limit applied to the median p99 of the trials instead of the mean. One stalled trial in five can sink
+the mean, as on cpu:200 with 4 boards. Please keep every trial's output, so both can be computed for the VM too.
 
 What limits a board:
 - **Small responses** (detail, mixed, cpu): core 1's CPU, which runs the HTTP server, at ~2 ms of
@@ -154,7 +159,8 @@ This snippet was compiled and checked against a C copy of the ESP code.
 - **Connections:** Lab 2 used `-c 90`. An ESP holds at most 10 connections, so the ESP runs use 4
   per board. V2 measures what this costs the VM.
 - **Request path:** in Lab 2 a request crosses frontend → service over gRPC. One ESP does
-  everything in one process.
+  everything in one process. The F1 runs have Lab 2's layout (one frontend board, one board per service), but over
+  plain HTTP and Wi-Fi.
 - **Network:** the VM is wired or local. The boards are on a laptop's Wi-Fi hotspot, and that link
   is the static workload's bottleneck.
 - **Request path format:** the ESP needs origin-form paths, so our copies of the Lua scripts use

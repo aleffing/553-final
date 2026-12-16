@@ -135,15 +135,62 @@ Each line is one `curve.sh` run (in WSL, from `load-generation/`). At 1-minute r
 | S2 | Assignment 1 | max point, exponential arrivals | `WORKLOAD=detail DIST=exp ./curve.sh`; loads 400/450 rerun (`RATES="400 450"`) and pooled with `A+B` | done: 447 req/s |
 | B | Assignment 2 | bottleneck: which resource of the board runs out at the knee (Lab 2 split this by service, frontend vs detail; one ESP runs everything, so it is split by resource: core-1 CPU, core-0 CPU, memory) | automatic: every curve folder gets `bottleneck.txt` (no new runs) | done: core 1 (HTTP server) CPU |
 | S3 | - (our own) | max out the ESP's CPU: how the max point falls as CPU work per request grows; check against the prediction 1 / (core-1 ms per request) | `WORKLOAD=static DUR=30s ./curve.sh`, then `WORKLOAD=cpu:200`, `cpu:1000`, `cpu:5000` (same `DUR`) | done (`queue-20261213-020753`): static 274, cpu:200 298, cpu:1000 99.5, cpu:5000 16.5 req/s |
-| S4 | - (Lab 2 has `simple-mixed.lua` but grades `simple-detail.lua`) | max point for realistic traffic: writes, reservations, most-popular scans | `WORKLOAD=mixed ./curve.sh`; fill-in `WORKLOAD=mixed RATES="450 500"`, pooled with `A+B` | done: fill-in (`queue-20261214-131730` job 4) 450 -> 447.1 req/s, p99 212 ms, clean; max point ~447 once pooled with the first run (`curve_summary.py <old>+<fill-in>`, not yet done). The first run's 398 was low because of an unrecovered board |
+| S4 | - (Lab 2 has `simple-mixed.lua` but grades `simple-detail.lua`) | max point for realistic traffic: writes, reservations, most-popular scans | `WORKLOAD=mixed ./curve.sh`; fill-in `WORKLOAD=mixed RATES="450 500"`, pooled with `A+B` | done: 447.1 req/s at 450 (p99 212 ms), from the clean fill-in (`queue-20261214-131730` job 4). Pooling it with the first run gives 398 by the mean rule, because that run's five 450 trials used a board that had not recovered: use the fill-in |
 | M0 | - | boards 2-5 behave like board 1 | flash `NODE_NUM` 2..5; `NODE=<n> ./baseline.sh` (full hop, same as board 1), one board at a time | done 2026-12-13: all 5 alike (svc within 0.02 ms; 396 req/s at R400). Board 3 re-run after a link stall left 27 KB unfreed (replugged) |
-| M1 | Assignment 3 (replicas) | scaling with no load balancer (wrk2 splits the load evenly, one thread pinned to each board: an ideal, zero-cost balancer). Boards loaded in parallel within a curve; curves run one after another. Two workloads: static (Wi-Fi-bound on one board, 274) and `cpu:200` (core-1-CPU-bound, 298); 1-board points are S3's | `./queue.sh` (8 curves: both workloads x 5, 3, 2, 4 boards, `DUR=30s`, `START` = 50 x boards); then `--scaling` | **daytime curves 2026-12-14** (`queue-20261214-131730`; uncontrolled: laptop standby, network restart): static 2/3/4/5 boards 450 / 150 / 600 / 250 req/s (mean rule; 3 and 5 boards fail it on rare 15-25 s stalls while the median passes ~411 / ~375), cpu:200 550 / 600 / 1000 / 625. Each is checked on the night of 2026-12-14 (3 trials at X and 1.25 X); a mismatch gets a full curve. The 2026-12-13 first try is superseded |
+| M1 | Assignment 3 (replicas) | scaling with no load balancer (wrk2 splits the load evenly, one thread pinned to each board: an ideal, zero-cost balancer). Boards loaded in parallel within a curve; curves run one after another. Two workloads: static (Wi-Fi-bound on one board, 274) and `cpu:200` (core-1-CPU-bound, 298); 1-board points are S3's | `./queue.sh` (8 curves: both workloads x 5, 3, 2, 4 boards, `DUR=30s`, `START` = 50 x boards); then `--scaling` | **done 2026-12-15**, see "Results 2026-12-15" below |
 | C1 | - | why is the cluster worse than one board? The same total load (100, 180, 250 req/s) on 1, 2 and 5 boards, back to back: if 1 board is fine at 250 and more boards are worse, the penalty comes from the number of boards transmitting (Wi-Fi contention / the hotspot), not from the traffic; if 1 board also fails, conditions changed since S3 | `WORKLOAD=static DUR=30s TRIALS=3 RATES="100 180 250" NODES=<1 / "1 2" / "1 2 3 4 5"> ./curve.sh` (first 3 queue jobs) | done 2026-12-14: the same total load passes on 1, 2 and 5 boards (250 -> 247-248 req/s, p99 110-155 ms); occasional 10-23 s stalls (2 and 5 boards). The board count is not the cause of the 2026-12-13 collapse: that run was in laptop standby (see M1) |
 | ~~M2~~ | Assignment 3 (replicas) | scaling through nginx on the laptop | `lb\lb.ps1` (kept, unused) | **dropped 2026-12-13**: it mostly measures a proxy on the laptop, not the cluster. If revived: `lb.ps1` sets no per-board connection cap (add `max_conns=4`), or nginx can exceed the board's 10 sockets |
 | V | Lab 2 itself | the same workloads on the Lab 2 Kubernetes VM (teammate): detail at Lab 2's and the ESP's connection counts, static, `/cpu` (needs a `/cpu` handler in the Lab 2 frontend), mixed, frontend replicas 1-5 | `../docs/lab2-vm-comparison.md` | planned |
-| F1 | Lab 2's frontend + services | **future:** one ESP as frontend forwarding to 3 backend ESPs, one service each (detail / review / reservation; no sharding needed). Compare with one ESP: light work (mixed; predicted slower: the frontend does HTTP twice, 3x the air time, single-threaded server blocks on each backend round trip) vs heavy backend work (predicted speedup toward 3x) | needs a firmware forward mode (ideally non-blocking); not built | planned |
+| F1 | Lab 2's frontend + services | one ESP as frontend (board 1) forwarding to 3 backend ESPs over the hotspot: detail -> board 2, review -> 3, reservation -> 4, `/cpu` -> least busy of the three. Compared with one ESP on light work (detail) and heavy work (cpu:5000) | flash board 1 with `NODE_NUM 1` and `F1_MODE` on (`esp32/src/config.h`; boards 2-4 keep the normal firmware), then `./queue.sh` | **done 2026-12-15**, see "F1 results" below |
 
 If short on time, cut in this order: `cpu:5000`, M1's 4-board curves, S4.
+
+**Results 2026-12-15** (`queue-20261215-004724` night, `queue-20261215-105709` daytime; full report with charts and
+failure analysis: `results/analysis-20261215/report.html`, not in git). Max point in req/s, latest full curve per setup:
+
+| boards | static, median rule | static, mean rule | cpu:200, median rule | cpu:200, mean rule |
+|---|---|---|---|---|
+| 1 | 322 | 278 | 298 | 310 |
+| 2 | 498 | 498 | 496 | 496 |
+| 3 | 741 | 596 | 892 | 893 |
+| 4 | 595 | 594 | 1088 (about 1000 is safer: 4 of 7 trials passed) | 396 |
+| 5 | 497 | 248 | 927 | 926 |
+
+- Median rule: median p99 <= 500 ms and median throughput >= 90% of the load. Mean rule: Lab 2's. Both over all valid
+  trials, stalls included (curve.txt excludes stalls, so a few of its p99 values differ).
+- Static peaks at 3 boards, cpu:200 at 4; a fifth board makes both worse. cpu:200 is CPU-bound up to 4 boards (core 1 at
+  77-88%); static leaves over half of core 1 idle, so the shared Wi-Fi is the likely limit.
+- 1-3 boards ran mostly at night, 4-5 boards (and cpu:200 on 2) in the daytime. Static on 4 boards gave 691 on the evening of 12-14.
+- S3 re-checked: cpu:1000 holds at 100, cpu:5000 at 16.
+- Boards never crashed by themselves. After cpu:200 overload, memory can stay stuck until a reboot (26 of 336
+  board-trials above the max point; static 1 of 407). Static overload instead silences a board for seconds (108 of 430).
+- Dropouts: the hotspot seems to disconnect boards idle for ~2 min (reason 4), and some don't notice. Firmware of 2026-12-15
+  restarts a board after 60 s without Wi-Fi, or 30 min without a client. Not fixed: keeping idle boards in contact during waits.
+
+**F1 results (2026-12-15 evening, `queue-20261215-191434`).** 5 trials x 60 s per load (6 for cpu:5000 at 20), exp arrivals,
+4 connections to the frontend; every trial counted:
+
+| workload | load | completed/s (median) | median p99 | mean p99 | trials under 500 ms |
+|---|---|---|---|---|---|
+| detail | 25 | 25.1 | 514 ms | 578 ms | 2 of 5 |
+| detail | 40 | 40.1 | 1270 ms | 10.8 s | 2 of 5 |
+| detail | 50 | 49.4 | 838 ms | 10.6 s | 2 of 5 |
+| detail | 75 | 15.1 | 43.6 s | 36.2 s | 0 of 5 |
+| cpu:5000 | 16 | 16.6 | 502 ms | 818 ms | 2 of 5 |
+| cpu:5000 | 20 | 20.6 | 447 ms | 463 ms | 4 of 6 |
+| cpu:5000 | 25 | 25.1 | 614 ms | 761 ms | 0 of 5 |
+| cpu:5000 | 30 | 29.9 | 2700 ms | 2372 ms | 0 of 5 |
+
+- Heavy work gains a little: cpu:5000 max point 20.6 req/s vs 16.5 on one board (measured on another night). Not 3x, and
+  16 narrowly failed, so call it about 20.
+- Light work loses a lot: no tested detail load passes (below 25 req/s) vs 447 on one board.
+- Splitting pays off only when the work outweighs the hop: board 2 needs 0.8 ms per detail request, the frontend waits
+  ~30 ms or more for it (board -> laptop -> board and back). The frontend's CPU read at most 28%.
+- Collapses look like the frontend's own Wi-Fi link: its check-ins with idle boards usually failed at the same time. Its
+  memory stuck twice (rebooted by the script). Boards 2-4: no restarts, Wi-Fi drops or failed requests.
+- The frontend contacts each backend every 20 s; idle boards 3 and 4 stayed connected through the whole detail job.
+- `curve.sh` only watches the frontend (`NODES=1`), so the folders are named `n1` like one-board runs; tell them apart by
+  the date. Use `IDLE_KB=170` for the frontend only (it idles at ~180-200 KB free, normal boards at ~160 KB).
 
 **Queue 2026-12-14 daytime (`queue-20261214-131730`, stopped by hand in job 13):** C1, the S4
 fill-in, M1 (static and cpu:200 on 5, 3, 2, 4 boards). Results in the M1 row; conditions were not

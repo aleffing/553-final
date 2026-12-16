@@ -14,15 +14,17 @@
 //
 // Files: config.h (per-board settings), http_util (parsing/responses),
 // stats (measurement), detail/review/reservation (Welp services),
-// static_site (lab static files).
+// static_site (lab static files), frontend (F1 mode: forwards to backend boards).
 
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_http_server.h>
+#include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <esp_wifi.h>
 
 #include "config.h"
+#include "frontend.h"
 #include "http_util.h"
 #include "stats.h"
 #include "welp.h"
@@ -48,7 +50,7 @@ static uint32_t burnCpu(uint32_t iters) {
   return h;
 }
 
-static int cpuHandler(httpd_req_t* req) {
+[[maybe_unused]] static int cpuHandler(httpd_req_t* req) {
   char q[64];
   int32_t v;
   uint32_t iters = 200;
@@ -74,38 +76,50 @@ static int rebootHandler(httpd_req_t* req) {
 // Routes. Every request goes through dispatch(), which times the handler
 // (sendBody() adds the X-Node header). `stat` is the /stats name (nullptr = not timed).
 // ---------------------------------------------------------------------------
+#ifdef IS_FRONTEND
+#define SERVICE(fn, node) nullptr, node  // forwarded to a backend board
+#else
+#define SERVICE(fn, node) fn, 0  // handled here
+#endif
+
 struct Route {
   const char* uri;
   int (*fn)(httpd_req_t*);
+  int node;  // 0 = handled here
   const char* stat;
   int slot;  // filled in by startServer()
 };
 
 static Route g_routes[] = {
-    {"/", serveIndex, "root"},
-    {"/index.html", serveIndex, "root"},
-    {"/styles.css", serveCss, "static"},
-    {"/script.js", serveJs, "static"},
-    {"/get-detail", getDetail, "get_detail"},
-    {"/post-detail", postDetail, "post_detail"},
-    {"/get-review", getReview, "get_review"},
-    {"/post-review", postReview, "post_review"},
-    {"/search-reviews", searchReviews, "search_reviews"},
-    {"/get-reservation", getReservation, "get_reservation"},
-    {"/make-reservation", makeReservation, "make_reservation"},
-    {"/most-popular", mostPopular, "most_popular"},
-    {"/ping", pingHandler, "ping"},
-    {"/cpu", cpuHandler, "cpu"},
-    {"/stats", statsHandler, nullptr},
-    {"/reset-stats", resetStatsHandler, nullptr},
-    {"/reboot", rebootHandler, nullptr},
+    {"/", serveIndex, 0, "root"},
+    {"/index.html", serveIndex, 0, "root"},
+    {"/styles.css", serveCss, 0, "static"},
+    {"/script.js", serveJs, 0, "static"},
+    {"/get-detail", SERVICE(getDetail, kDetailNode), "get_detail"},
+    {"/post-detail", SERVICE(postDetail, kDetailNode), "post_detail"},
+    {"/get-review", SERVICE(getReview, kReviewNode), "get_review"},
+    {"/post-review", SERVICE(postReview, kReviewNode), "post_review"},
+    {"/search-reviews", SERVICE(searchReviews, kReviewNode), "search_reviews"},
+    {"/get-reservation", SERVICE(getReservation, kReservationNode), "get_reservation"},
+    {"/make-reservation", SERVICE(makeReservation, kReservationNode), "make_reservation"},
+    {"/most-popular", SERVICE(mostPopular, kReservationNode), "most_popular"},
+    {"/ping", pingHandler, 0, "ping"},
+    {"/cpu", SERVICE(cpuHandler, kAnyNode), "cpu"},
+    {"/stats", statsHandler, 0, nullptr},
+    {"/reset-stats", resetStatsHandler, 0, nullptr},
+    {"/reboot", rebootHandler, 0, nullptr},
 };
 static const int kNumRoutes = sizeof(g_routes) / sizeof(g_routes[0]);
 
 static esp_err_t dispatch(httpd_req_t* req) {
   const Route* r = (const Route*)req->user_ctx;
   int64_t t0 = esp_timer_get_time();
+#ifdef IS_FRONTEND
+  int status = r->node ? forward(req, r->node, r->slot, t0) : r->fn(req);
+  if (status == 0) return ESP_OK;  // a worker replies and records it
+#else
   int status = r->fn(req);
+#endif
   statsRecord(r->slot, t0, status > 0 && status < 400);
   return status > 0 ? ESP_OK : ESP_FAIL;  // ESP_FAIL closes the socket after a send error
 }
@@ -161,6 +175,7 @@ static void connectWifi() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.printf("Connecting to %s", WIFI_SSID);
   while (WiFi.status() != WL_CONNECTED) {
+    if (millis() > kWifiDownMs) ESP.restart();  // never connected: start over
     delay(250);
     Serial.print('.');
   }
@@ -178,26 +193,45 @@ void setup() {
 
   statsInit();
   connectWifi();
-  if (!startServer()) {
+#ifdef IS_FRONTEND
+  const bool ready = frontendInit();
+  Serial.println("F1 mode: this board is the frontend");
+#else
+  const bool ready = true;
+#endif
+  if (!ready || !startServer()) {
     Serial.println("Server failed to start; rebooting in 5 s");
     delay(5000);
     ESP.restart();
   }
+  // Freeze watchdog: restarts the board if loop() hasn't run for 2 min (long, so overload can't trip it).
+  const esp_task_wdt_config_t wdt = {.timeout_ms = 120000, .idle_core_mask = 1 << 0, .trigger_panic = true};
+  esp_task_wdt_reconfigure(&wdt);
+  esp_task_wdt_add(nullptr);
   Serial.println("Ready. Leave the board idle for ~5 s so CPU-util calibration settles.");
 }
 
 void loop() {
-  // The HTTP server runs in its own task. This loop only backs up Wi-Fi
-  // auto-reconnect, which can give up after some disconnect reasons.
-  static uint32_t down_since = 0;
-  if (WiFi.status() == WL_CONNECTED) {
-    down_since = 0;
-  } else if (down_since == 0) {
-    down_since = millis();
-  } else if (millis() - down_since > 10000) {
+  // The HTTP server runs in its own task. This loop only recovers an unreachable board: retry
+  // Wi-Fi every 10 s while it's down, and restart after kWifiDownMs down, or after kNoClientMs
+  // without a new connection (the board may wrongly believe it is still connected).
+  static uint32_t wifi_ok = millis(), last_try = 0, last_client = millis(), conns = 0;
+  const uint32_t now = millis();
+  esp_task_wdt_reset();
+  if (conns != statsConnsTotal()) conns = statsConnsTotal(), last_client = now;
+  if (WiFi.status() == WL_CONNECTED) wifi_ok = now;
+  if (now - wifi_ok > kWifiDownMs || now - last_client > kNoClientMs) ESP.restart();
+  if (now - wifi_ok > 10000 && now - last_try > 10000) {
     Serial.println("Wi-Fi down > 10 s, reconnecting");
     WiFi.reconnect();
-    down_since = millis();
+    last_try = now;
   }
+#ifdef IS_FRONTEND
+  static uint32_t last_ping = 0;
+  if (WiFi.status() == WL_CONNECTED && now - last_ping > kKeepAliveMs) {
+    last_ping = now;
+    frontendKeepAlive();
+  }
+#endif
   delay(1000);
 }

@@ -16,3 +16,4 @@ int resetStatsHandler(httpd_req_t* req);  // GET /reset-stats
 // Socket hooks for httpd_config_t: count connections and set TCP_NODELAY.
 esp_err_t statsOnOpen(httpd_handle_t hd, int sockfd);
 void statsOnClose(httpd_handle_t hd, int sockfd);
+uint32_t statsConnsTotal();  // changes whenever a client connects
